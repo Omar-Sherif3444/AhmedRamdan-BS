@@ -1,7 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Banknote, Check, Clock, Minus, Phone, Plus, Scissors, Undo2, User, Wallet, X } from 'lucide-react'
+import { Banknote, BadgePercent, Check, CheckCheck, Clock, Hourglass, Minus, Phone, Plus, RotateCcw, Scissors, Undo2, User, Wallet, X } from 'lucide-react'
 import { useStore } from '../store'
-import { PAY_METHODS, type PaymentMethod, type Visit } from '../types'
+import { DISCOUNTS, PAY_METHODS, type DiscountPct, type PaymentMethod, type Visit } from '../types'
+import { dayKey, priceOf } from '../lib/calc'
+
+const METHOD_ICON = { cash: Banknote, wallet: Wallet, deferred: Hourglass, card: Wallet } as const
 import '../operator.css'
 
 /** Mis-tap guard: a commit is ignored inside this window after the in-progress list reflows. */
@@ -53,7 +56,7 @@ export default function Operator() {
   const barbers = useMemo(() => state.employees.filter((e) => e.active && e.role === 'barber'), [state.employees])
   const live = useMemo(() => state.visits.filter((v) => v.status === 'in_progress').sort((a, b) => a.startedAt.localeCompare(b.startedAt)), [state.visits])
 
-  // Chairs the next customer can sit in; the first one is used unless the operator cycles the pill.
+  // The next customer takes the first free chair automatically.
   const freeSeats = useMemo(
     () => state.seats.filter((s) => s.kind === 'chair' && (s.status === 'available' || s.status === 'reserved')).sort((a, b) => a.number - b.number),
     [state.seats],
@@ -65,12 +68,18 @@ export default function Operator() {
   const [method, setMethod] = useState<PaymentMethod>('cash')
   const [picked, setPicked] = useState<string[]>([])
   const [who, setWho] = useState('')
-  const [seatPick, setSeatPick] = useState('')
+  // Optional discount: never applied unless the operator taps one.
+  const [discount, setDiscount] = useState<DiscountPct>(0)
+  // null = use the calculated total; a string = the operator typed a final amount.
+  const [totalText, setTotalText] = useState<string | null>(null)
 
   // Derived, never synced by an effect: a stale pick silently falls back to a valid one.
-  const seat = freeSeats.find((s) => s.id === seatPick) ?? freeSeats.at(0)
+  const seat = freeSeats.at(0)
   const barberId = barbers.some((e) => e.id === who) ? who : barbers.length === 1 ? barbers[0].id : ''
-  const total = picked.reduce((sum, id) => sum + (services.find((s) => s.id === id)?.price ?? 0), 0)
+  const listTotal = picked.reduce((sum, id) => sum + (services.find((s) => s.id === id)?.price ?? 0), 0)
+  const typedTotal = totalText === null ? undefined : Number(totalText)
+  const totalOk = totalText === null || (Number.isFinite(typedTotal) && (typedTotal ?? 0) > 0)
+  const price = priceOf(listTotal, discount, totalOk ? typedTotal : undefined)
 
   // The name the customer gets for free when nobody types one.
   const autoName = useMemo(() => {
@@ -121,7 +130,7 @@ export default function Operator() {
   // Optional, but when typed it must look like a phone number: it is how a returning customer is matched.
   const phoneDigits = phone.replace(/\D/g, '').length
   const phoneOk = phoneDigits === 0 || (phoneDigits >= 7 && phoneDigits <= 15)
-  const ready = !!seat && picked.length > 0 && !!barberId && phoneOk
+  const ready = !!seat && picked.length > 0 && !!barberId && phoneOk && totalOk
   const commit = () => {
     if (lock || !ready || !seat || !steady()) return
     const name = typed.trim() || autoName
@@ -129,11 +138,24 @@ export default function Operator() {
     setTyped('')
     setPhone('')
     setMethod('cash')
+    setDiscount(0)
+    setTotalText(null)
     setPicked([])
     setWho('')
-    setSeatPick('')
     const seatId = seat.id
-    dispatch({ type: 'register', seatId, name, phone: phone.trim(), serviceIds: picked, employeeId: barberId, method, now: new Date().toISOString() })
+    dispatch({
+      type: 'register',
+      seatId,
+      name,
+      phone: phone.trim(),
+      serviceIds: picked,
+      employeeId: barberId,
+      method,
+      discountPct: discount,
+      // Sent only when typed: otherwise the server derives the same total from the catalogue.
+      amount: price.edited ? price.final : undefined,
+      now: new Date().toISOString(),
+    })
     // Undo of a start cancels that visit and frees the chair.
     flash(t('op.started', { name }), () => dispatch({ type: 'release', seatId, now: new Date().toISOString() }))
     buzz(12)
@@ -163,26 +185,32 @@ export default function Operator() {
     buzz(20)
   }
 
-  const toggleService = (id: string) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]))
-  const cycleSeat = () => {
-    if (!seat || freeSeats.length < 2) return
-    const i = freeSeats.findIndex((s) => s.id === seat.id)
-    setSeatPick(freeSeats[(i + 1) % freeSeats.length].id)
+  // Changing what is charged for re-derives the total, so a stale typed amount can never slip through.
+  const toggleService = (id: string) => {
+    setTotalText(null)
+    setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]))
   }
+  const toggleDiscount = (d: DiscountPct) => {
+    setTotalText(null)
+    setDiscount((x) => (x === d ? 0 : d))
+  }
+
+  // Today's finished customers, newest first: what they paid and how.
+  const today = dayKey(new Date())
+  const doneToday = useMemo(
+    () =>
+      state.visits
+        .filter((v) => v.status === 'completed' && v.endedAt && dayKey(new Date(v.endedAt)) === today)
+        .sort((a, b) => (b.endedAt ?? '').localeCompare(a.endedAt ?? '')),
+    [state.visits, today],
+  )
 
   return (
     <div className="op">
       <section className="op-entry" aria-label={t('op.entry')}>
         <div className="op-entry-head">
           <h2 className="op-h">{t('op.entry')}</h2>
-          {seat ? (
-            <button type="button" className="op-seat" onClick={cycleSeat} aria-label={freeSeats.length > 1 ? t('op.swapSeat') : t('op.seat')}>
-              <span className="op-seat-k">{t('op.seat')}</span>
-              <span className="op-seat-v">{i18n.seatName(seat)}</span>
-            </button>
-          ) : (
-            <span className="op-seat op-seat-off">{t('op.noSeat')}</span>
-          )}
+          {!seat && <span className="op-seat-off">{t('op.noSeat')}</span>}
         </div>
 
         <div className="op-pair">
@@ -249,18 +277,37 @@ export default function Operator() {
           </div>
         </div>
 
-        <div className="op-group" role="radiogroup" aria-label={t('op.payment')}>
-          <span className="op-k">
-            <Wallet size={15} aria-hidden /> {t('op.payment')}
-          </span>
-          <div className="op-chips">
-            {PAY_METHODS.map((m) => (
-              <button key={m} type="button" role="radio" className="op-chip" aria-checked={method === m} aria-pressed={method === m} onClick={() => setMethod(m)}>
-                <span className="op-chip-t">
-                  {m === 'cash' ? <Banknote size={18} aria-hidden /> : <Wallet size={18} aria-hidden />} {t(`pm.${m}`)}
-                </span>
-              </button>
-            ))}
+        <div className="op-pay-row">
+          <div className="op-group" role="radiogroup" aria-label={t('op.payment')}>
+            <span className="op-k">
+              <Wallet size={15} aria-hidden /> {t('op.payment')}
+            </span>
+            <div className="op-chips">
+              {PAY_METHODS.map((m) => {
+                const Icon = METHOD_ICON[m]
+                return (
+                  <button key={m} type="button" role="radio" className={m === 'deferred' ? 'op-chip op-chip-credit' : 'op-chip'} aria-checked={method === m} onClick={() => setMethod(m)}>
+                    <span className="op-chip-t">
+                      <Icon size={18} aria-hidden /> {t(`pm.${m}`)}
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+          <div className="op-group op-group-discount" role="group" aria-label={t('op.discount')}>
+            <span className="op-k">
+              <BadgePercent size={15} aria-hidden /> {t('op.discount')} <span className="op-muted">({t('op.optional')})</span>
+            </span>
+            <div className="op-chips">
+              {DISCOUNTS.map((d) => (
+                <button key={d} type="button" className="op-chip" aria-pressed={discount === d} onClick={() => toggleDiscount(d)}>
+                  <span className="op-chip-t" dir="ltr">
+                    {d}%
+                  </span>
+                </button>
+              ))}
+            </div>
           </div>
         </div>
       </section>
@@ -275,14 +322,103 @@ export default function Operator() {
         {!live.length && <p className="op-empty">{status === 'loading' ? t('c.loading') : t('op.noneLive')}</p>}
       </section>
 
+      <section className="op-done-list" aria-label={t('op.doneToday')}>
+        <h2 className="op-h">
+          <CheckCheck size={18} aria-hidden /> {t('op.doneToday')} <span className="op-count">{doneToday.length}</span>
+        </h2>
+        {doneToday.length === 0 ? (
+          <p className="op-empty">{t('op.noneDone')}</p>
+        ) : (
+          <ul className="op-done-rows">
+            {doneToday.map((v) => {
+              const c = state.customers.find((x) => x.id === v.customerId)
+              const Icon = METHOD_ICON[v.method]
+              const owed = v.method === 'deferred'
+              return (
+                <li key={v.id} className="op-done-row">
+                  <span className="op-done-who">
+                    <strong dir="auto">{c?.name.trim() || t('op.guest')}</strong>
+                    <span className="op-done-phone" dir="ltr">
+                      {c?.phone || '—'}
+                    </span>
+                  </span>
+                  <span className={owed ? 'op-tag op-tag-credit' : 'op-tag'}>
+                    <Icon size={13} aria-hidden /> {t(`pm.${v.method}`)}
+                  </span>
+                  {v.discountPct > 0 && (
+                    <span className="op-tag" dir="ltr">
+                      -{v.discountPct}%
+                    </span>
+                  )}
+                  <span className="op-done-amount">
+                    {owed && <span className="op-muted">{t('op.owed')} </span>}
+                    {money.format(v.amount)}
+                  </span>
+                </li>
+              )
+            })}
+          </ul>
+        )}
+      </section>
+
       <div className="op-dock">
         <button type="button" className="op-start" onClick={commit} disabled={!ready || lock} aria-describedby="op-hint">
           <Check size={22} aria-hidden />
           <span>{t('op.start')}</span>
-          {total > 0 && <span className="op-start-sum">{money.format(total)}</span>}
+          {listTotal > 0 && totalOk && <span className="op-start-sum">{money.format(price.final)}</span>}
         </button>
+
+        {listTotal > 0 && (
+          <div className="op-total">
+            <label className="op-total-field">
+              <span className="op-k">{t('op.total')}</span>
+              <input
+                className="op-input op-total-in"
+                dir="ltr"
+                inputMode="decimal"
+                value={totalText ?? String(price.auto)}
+                aria-invalid={!totalOk}
+                onFocus={(e) => e.target.select()}
+                onChange={(e) => setTotalText(e.target.value.replace(/[^\d.]/g, ''))}
+                onKeyDown={(e) => e.key === 'Enter' && commit()}
+              />
+            </label>
+            <dl className="op-breakdown">
+              <div>
+                <dt>{t('op.listTotal')}</dt>
+                <dd>{money.format(price.list)}</dd>
+              </div>
+              {price.pct > 0 && (
+                <div>
+                  <dt>{t('op.discountLine', { pct: price.pct })}</dt>
+                  <dd dir="ltr">-{money.format(price.discount)}</dd>
+                </div>
+              )}
+              <div className="op-breakdown-final">
+                <dt>{t('op.final')}</dt>
+                <dd>{totalOk ? money.format(price.final) : '—'}</dd>
+              </div>
+            </dl>
+            {price.edited && totalOk && (
+              <button type="button" className="op-reset" onClick={() => setTotalText(null)}>
+                <RotateCcw size={14} aria-hidden /> {t('op.edited')} · {t('op.resetTotal')}
+              </button>
+            )}
+          </div>
+        )}
+
         <p className="op-hint" id="op-hint">
-          {!seat ? t('op.noSeat') : !picked.length ? t('op.pickService') : !barberId ? t('op.pickBarber') : !phoneOk ? t('op.badPhone') : `${typed.trim() || autoName} · ${seat ? i18n.seatName(seat) : ''}`}
+          {!seat
+            ? t('op.noSeat')
+            : !picked.length
+              ? t('op.pickService')
+              : !barberId
+                ? t('op.pickBarber')
+                : !phoneOk
+                  ? t('op.badPhone')
+                  : !totalOk
+                    ? t('op.badTotal')
+                    : `${typed.trim() || autoName} · ${t(`pm.${method}`)}`}
         </p>
 
         <div className="op-counter" role="group" aria-label={t('op.waiting')}>
@@ -362,9 +498,18 @@ function LiveCard({
           {barber && ` · ${barber}`}
         </span>
       </div>
-      <span className="op-tag">
-        {visit.method === 'wallet' ? <Wallet size={13} aria-hidden /> : <Banknote size={13} aria-hidden />} {t(`pm.${visit.method}`)}
+      <span className={visit.method === 'deferred' ? 'op-tag op-tag-credit' : 'op-tag'}>
+        {(() => {
+          const Icon = METHOD_ICON[visit.method]
+          return <Icon size={13} aria-hidden />
+        })()}{' '}
+        {t(`pm.${visit.method}`)}
       </span>
+      {visit.discountPct > 0 && (
+        <span className="op-tag" dir="ltr">
+          -{visit.discountPct}%
+        </span>
+      )}
       <span className="op-card-min">
         <Clock size={14} aria-hidden /> {i18n.minutes(minutes)}
       </span>

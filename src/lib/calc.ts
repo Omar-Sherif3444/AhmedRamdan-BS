@@ -1,5 +1,5 @@
 // All money and date math lives here so pages never re-derive it differently.
-import type { Customer, DateRange, Employee, Expense, Visit } from '../types'
+import type { Collection, Customer, DateRange, Employee, Expense, Visit } from '../types'
 
 const pad = (n: number) => String(n).padStart(2, '0')
 export const dayKey = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
@@ -13,9 +13,40 @@ export const addDays = (d: Date, n: number) => {
   return x
 }
 
-/** Cancelled visits were refunded, so they never count as revenue. */
+const round2 = (n: number) => Math.round(n * 100) / 100
+
+/**
+ * The one pricing rule, shared by the front desk and the reducer (the server applies the same rule):
+ * the discount is taken once from the system total; a typed amount replaces the discounted total and
+ * is never discounted again.
+ */
+export function priceOf(list: number, pct: number, typed?: number) {
+  const discount = round2((list * pct) / 100)
+  const auto = round2(list - discount)
+  const final = typed !== undefined && typed > 0 ? round2(typed) : auto
+  return { list, pct, discount, auto, final, edited: final !== auto }
+}
+
+/** Cancelled visits were refunded, so they never count. */
 export const isPaid = (v: Visit) => v.status !== 'cancelled'
-export const revenue = (vs: Visit[]) => vs.reduce((s, v) => (isPaid(v) ? s + v.amount : s), 0)
+/** Money received at the visit: not cancelled and not deferred (credit is not money yet). */
+export const isReceived = (v: Visit) => isPaid(v) && v.method !== 'deferred'
+/** Revenue = money actually received at the visit. Collections are added on their own date (collectedIn). */
+export const revenue = (vs: Visit[]) => vs.reduce((s, v) => (isReceived(v) ? s + v.amount : s), 0)
+
+/** Deferred balances collected in a range, counted on the day the money arrived. */
+export const collectedIn = (cs: Collection[], r: DateRange) =>
+  cs.reduce((s, c) => {
+    const k = dayKey(new Date(c.paidAt))
+    return k >= r.from && k <= r.to ? s + c.amount : s
+  }, 0)
+
+/** What a deferred visit still owes. */
+export function balanceOf(v: Visit, cs: Collection[]) {
+  const paid = round2(cs.filter((c) => c.visitId === v.id).reduce((s, c) => s + c.amount, 0))
+  const left = round2(Math.max(0, v.amount - paid))
+  return { due: v.amount, paid, left, status: left === 0 ? ('paid' as const) : paid > 0 ? ('partial' as const) : ('unpaid' as const) }
+}
 
 export const inRange = (vs: Visit[], r: DateRange) =>
   vs.filter((v) => {
@@ -37,16 +68,18 @@ export function presetRange(p: Preset, now = new Date()): DateRange {
 export function summary(vs: Visit[]) {
   const paid = vs.filter(isPaid)
   const rev = revenue(paid)
+  // Average ticket is what a visit was worth (deferred included), not what was received.
+  const billed = paid.reduce((s, v) => s + v.amount, 0)
   return {
     revenue: rev,
     visits: paid.length,
-    avg: paid.length ? rev / paid.length : 0,
+    avg: paid.length ? billed / paid.length : 0,
     cancelled: vs.length - paid.length,
     customers: new Set(paid.map((v) => v.customerId)).size,
   }
 }
 
-export function daily(vs: Visit[], r: DateRange) {
+export function daily(vs: Visit[], r: DateRange, cs: Collection[] = []) {
   const rows = new Map<string, { day: string; revenue: number; visits: number }>()
   for (let d = parseDay(r.from); dayKey(d) <= r.to; d = addDays(d, 1)) {
     const k = dayKey(d)
@@ -55,9 +88,14 @@ export function daily(vs: Visit[], r: DateRange) {
   for (const v of vs) {
     const row = rows.get(dayKey(new Date(v.startedAt)))
     if (row && isPaid(v)) {
-      row.revenue += v.amount
+      if (isReceived(v)) row.revenue += v.amount
       row.visits++
     }
+  }
+  // A collected deferred balance is income on the day it was collected, not the visit day.
+  for (const c of cs) {
+    const row = rows.get(dayKey(new Date(c.paidAt)))
+    if (row) row.revenue += c.amount
   }
   return [...rows.values()]
 }

@@ -109,26 +109,6 @@
   justify-content: space-between;
   gap: 10px;
 }
-.op-seat {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  min-block-size: 48px;
-  padding-inline: 14px;
-  border: 1px solid var(--op-line);
-  border-radius: 999px;
-  background: var(--op-chip-bg);
-  color: var(--op-ink);
-}
-.op-seat-k {
-  font-size: 14px;
-  color: var(--op-ink-2);
-}
-.op-seat-v {
-  font-size: 17px;
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-}
 .op-seat-off {
   color: var(--op-danger);
   font-size: 14px;
@@ -584,4 +564,156 @@
 }
 .op-fab.alt:hover {
   background: #f3f4f6;
+}
+
+/* ---------- Payment + discount side by side; total editor under Start ---------- */
+.op-pay-row {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  gap: 14px;
+  align-items: start;
+}
+@media (width <= 600px) {
+  .op-pay-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.op-group-discount .op-chips {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.op-chip[aria-checked='true'] {
+  background: var(--op-sel);
+  border-color: var(--op-sel);
+  color: #fff;
+  box-shadow: 0 4px 12px rgb(17 24 39 / 25%);
+}
+/* Credit is a debt, not money: amber when picked, so it never looks like a normal payment. */
+.op .op-chip-credit[aria-checked='true'] {
+  background: #92400e;
+  border-color: #92400e;
+}
+.op-tag-credit {
+  background: #fef3c7;
+  color: #92400e;
+}
+.op-total {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--op-line);
+  border-radius: var(--op-r);
+  background: var(--op-chip-bg);
+}
+.op-total-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.op .op-total-in {
+  font-size: 24px;
+  font-weight: 700;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.op-breakdown {
+  margin: 0;
+  display: grid;
+  gap: 2px;
+  font-size: 15px;
+}
+.op-breakdown div {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.op-breakdown dt {
+  color: var(--op-ink-2);
+}
+.op-breakdown dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.op-breakdown-final {
+  padding-block-start: 4px;
+  border-block-start: 1px dashed var(--op-line);
+  font-weight: 700;
+}
+.op-breakdown-final dt {
+  color: var(--op-ink);
+}
+.op .op-reset {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-block-size: 40px;
+  border: 0;
+  background: transparent;
+  color: #92400e;
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: underline;
+}
+
+/* ---------- Completed today ---------- */
+.op-done-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.op-done-list .op-h {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.op-done-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--op-line);
+  border-radius: var(--op-r);
+  background: var(--op-surface);
+  box-shadow: var(--op-shadow);
+  overflow: hidden;
+}
+.op-done-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  min-block-size: 56px;
+  padding-block: 8px;
+  padding-inline: 14px;
+}
+.op-done-row + .op-done-row {
+  border-block-start: 1px solid var(--op-line);
+}
+.op-done-who {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 10rem;
+  min-inline-size: 0;
+  line-height: 1.4;
+}
+.op-done-phone {
+  font-size: 14px;
+  color: var(--op-ink-2);
+  text-align: start;
+}
+.op-done-amount {
+  margin-inline-start: auto;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (width >= 768px) {
+  .op {
+    grid-template-areas: 'entry rail' 'live rail' 'done rail';
+  }
+  .op-done-list {
+    grid-area: done;
+  }
 }

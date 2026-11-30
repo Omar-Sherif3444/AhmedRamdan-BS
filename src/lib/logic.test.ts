@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { daily, expenseTotals, monthStart, presetRange, revenue, summary, toCSV } from './calc.ts'
+import { balanceOf, collectedIn, daily, expenseTotals, monthStart, presetRange, priceOf, revenue, summary, toCSV } from './calc.ts'
 import { reducer } from './reducer.ts'
 import { seed } from './seed.ts'
 import type { State } from '../types'
@@ -76,7 +76,7 @@ test('session and data actions keep local preferences', () => {
   assert.equal(s.signedIn, true)
   assert.equal(s.currentUserId, 'e2')
   const { seats, employees, customers, services } = state()
-  s = reducer(s, { type: 'data', data: { seats, employees, customers, services, visits: [], expenses: [], absences: [], holidays: [], wages: [], deductions: [], waiting: 0 }, shop: { shopName: 'Live', currency: 'USD' } })
+  s = reducer(s, { type: 'data', data: { seats, employees, customers, services, visits: [], expenses: [], absences: [], holidays: [], wages: [], deductions: [], waiting: 0, collections: [] }, shop: { shopName: 'Live', currency: 'USD' } })
   assert.equal(s.visits.length, 0)
   assert.deepEqual([s.settings.shopName, s.settings.currency, s.settings.lang], ['Live', 'USD', 'ar'])
   s = reducer(s, { type: 'session', staffId: null })
@@ -149,4 +149,81 @@ test('reopen undoes a Done while the seat is still free', () => {
   assert.equal(s.seats.find((x) => x.id === 'c3')!.visitId, id)
   // An in-progress visit cannot be reopened twice.
   assert.equal(reducer(s, { type: 'reopen', visitId: id }), s)
+})
+
+// ---- Discounts, edited totals, deferred payments (scenarios 1-10) ----
+
+const reg = (s: State, extra: Partial<Extract<Parameters<typeof reducer>[1], { type: 'register' }>>) =>
+  reducer(s, { type: 'register', seatId: 'c3', name: 'X', phone: '01001112223', employeeId: 'e2', serviceIds: ['sv1', 'sv2'], method: 'cash', now: new Date().toISOString(), ...extra })
+
+test('pricing: no discount, 15 %, 25 %, typed total, never discounted twice', () => {
+  assert.deepEqual(priceOf(190, 0), { list: 190, pct: 0, discount: 0, auto: 190, final: 190, edited: false })
+  assert.equal(priceOf(190, 15).discount, 28.5)
+  assert.equal(priceOf(190, 15).final, 161.5)
+  assert.equal(priceOf(190, 25).final, 142.5)
+  // A typed total is the agreed amount: the discount is not applied to it again.
+  assert.equal(priceOf(190, 25, 150).final, 150)
+  assert.equal(priceOf(190, 25, 150).edited, true)
+  assert.equal(priceOf(190, 25, 142.5).edited, false)
+})
+
+test('scenarios 1-5: cash, wallet, 15 %, 25 % and an edited total are all received money', () => {
+  let s = state()
+  const before = revenue(s.visits)
+  s = reg(s, {}) // 1. cash, full amount (120 + 70)
+  let v = s.visits.at(-1)!
+  assert.deepEqual([v.listAmount, v.discountPct, v.discountAmount, v.amount, v.method], [190, 0, 0, 190, 'cash'])
+  assert.equal(revenue(s.visits), before + 190)
+
+  s = state()
+  s = reg(s, { method: 'wallet' }) // 2. wallet
+  assert.equal(s.visits.at(-1)!.method, 'wallet')
+  assert.equal(revenue(s.visits), before + 190)
+
+  s = reg(state(), { discountPct: 15 }) // 3. 15 %
+  v = s.visits.at(-1)!
+  assert.deepEqual([v.listAmount, v.discountAmount, v.amount], [190, 28.5, 161.5])
+
+  s = reg(state(), { discountPct: 25 }) // 4. 25 %
+  assert.equal(s.visits.at(-1)!.amount, 142.5)
+
+  s = reg(state(), { amount: 175 }) // 5. edited total, services untouched
+  v = s.visits.at(-1)!
+  assert.deepEqual([v.listAmount, v.amount, v.serviceIds.length], [190, 175, 2])
+})
+
+test('scenarios 6-9: deferred is not income until collected, then on the collection day, once', () => {
+  let s = state()
+  const before = revenue(s.visits)
+  s = reg(s, { method: 'deferred' }) // 6. no money received
+  const v = s.visits.at(-1)!
+  assert.equal(revenue(s.visits), before)
+  assert.deepEqual(balanceOf(v, s.collections), { due: 190, paid: 0, left: 190, status: 'unpaid' })
+
+  const day1 = '2026-11-30T10:00:00.000Z'
+  s = reducer(s, { type: 'collect', visitId: v.id, amount: 90, method: 'cash', now: day1 }) // 7. partial
+  assert.deepEqual(balanceOf(v, s.collections), { due: 190, paid: 90, left: 100, status: 'partial' })
+
+  // Overpaying is refused, so nothing is ever counted twice.
+  assert.equal(reducer(s, { type: 'collect', visitId: v.id, amount: 101, method: 'cash', now: day1 }), s)
+
+  const day2 = '2026-12-02T10:00:00.000Z'
+  s = reducer(s, { type: 'collect', visitId: v.id, amount: 100, method: 'wallet', now: day2 }) // 8. rest, later
+  assert.deepEqual(balanceOf(v, s.collections), { due: 190, paid: 190, left: 0, status: 'paid' })
+  assert.equal(reducer(s, { type: 'collect', visitId: v.id, amount: 1, method: 'cash', now: day2 }), s)
+
+  // 9. Each collection is income on its own day; the visit day gets nothing.
+  const k = (iso: string) => { const d = new Date(iso); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}` }
+  assert.equal(collectedIn(s.collections, { from: k(day1), to: k(day1) }), 90)
+  assert.equal(collectedIn(s.collections, { from: k(day2), to: k(day2) }), 100)
+  const rows = daily([v], { from: k(day1), to: k(day2) }, s.collections)
+  assert.equal(rows.reduce((a, d) => a + d.revenue, 0), 190)
+})
+
+test('collect only applies to deferred visits', () => {
+  let s = reg(state(), { method: 'cash' })
+  const v = s.visits.at(-1)!
+  assert.equal(reducer(s, { type: 'collect', visitId: v.id, amount: 10, method: 'cash', now: new Date().toISOString() }), s)
+  s = reg(state(), { method: 'deferred' })
+  assert.equal(summary(s.visits).visits, summary(state().visits).visits + 1)
 })

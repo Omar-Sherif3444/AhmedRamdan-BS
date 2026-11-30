@@ -78,6 +78,9 @@ export function seed(now = new Date()): Data {
         serviceId: service.id,
         serviceIds: [service.id],
         amount: service.price + (r() < 0.2 ? 10 * Math.ceil(r() * 3) : 0),
+        listAmount: service.price,
+        discountPct: 0,
+        discountAmount: 0,
         method: method(),
         status: cancelled ? 'cancelled' : 'completed',
         startedAt: iso(start),
@@ -99,6 +102,9 @@ export function seed(now = new Date()): Data {
       serviceId: service.id,
       serviceIds: [service.id],
       amount: service.price,
+      listAmount: service.price,
+      discountPct: 0,
+      discountAmount: 0,
       method: 'cash',
       status: 'in_progress',
       startedAt: iso(new Date(now.getTime() - minsAgo * 60000)),
@@ -110,5 +116,5 @@ export function seed(now = new Date()): Data {
   seats.find((s) => s.id === 's3')!.status = 'reserved'
   seats.find((s) => s.id === 'c4')!.status = 'out_of_service'
 
-  return { seats, employees, customers, services, visits, expenses: [], absences: [], holidays: [], wages: [], deductions: [], waiting: 0 }
+  return { seats, employees, customers, services, visits, expenses: [], absences: [], holidays: [], wages: [], deductions: [], waiting: 0, collections: [] }
 }

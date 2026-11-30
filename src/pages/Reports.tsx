@@ -1,7 +1,7 @@
 import { useMemo } from 'react'
 import { Banknote, Ban, Download, Receipt, Store, TrendingUp, Users, UserCheck } from 'lucide-react'
 import { useStore } from '../store'
-import { byEmployee, daily, downloadCSV, expenseTotals, expensesInRange, inRange, parseDay, summary } from '../lib/calc'
+import { byEmployee, collectedIn, daily, downloadCSV, expenseTotals, expensesInRange, inRange, parseDay, summary } from '../lib/calc'
 import { AreaChart, Columns } from '../components/Charts'
 import { Card, Kpi, RangePicker, useRange } from '../components/ui'
 
@@ -10,8 +10,12 @@ export default function Reports() {
   const { t } = i18n
   const [range, setRange] = useRange('30d')
   const ranged = useMemo(() => inRange(state.visits, range), [state.visits, range])
-  const s = useMemo(() => summary(ranged), [ranged])
-  const days = useMemo(() => daily(ranged, range), [ranged, range])
+  // Revenue = money received: paid at the visit, plus deferred balances collected in the range.
+  const s = useMemo(() => {
+    const x = summary(ranged)
+    return { ...x, revenue: x.revenue + collectedIn(state.collections, range) }
+  }, [ranged, state.collections, range])
+  const days = useMemo(() => daily(ranged, range, state.collections), [ranged, range, state.collections])
   const emp = useMemo(() => byEmployee(ranged, state.employees), [ranged, state.employees])
   // Only shop expenses are operating costs; personal expenses never enter these figures.
   const shopExpenses = useMemo(() => expenseTotals(expensesInRange(state.expenses, range)).shop, [state.expenses, range])

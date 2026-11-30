@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Armchair, Banknote, CalendarClock, CircleCheck, Receipt, TrendingUp, UserCheck, Users, Wallet } from 'lucide-react'
 import { useStore } from '../store'
-import { byEmployee, byHour, daily, inRange, parseDay, presetRange, revenue, summary, type Preset } from '../lib/calc'
+import { byEmployee, byHour, collectedIn, daily, inRange, parseDay, presetRange, revenue, summary, type Preset } from '../lib/calc'
 import { revenueTotals } from '../lib/api'
 import { Bars3D, Floor3D } from '../components/Three3D'
 import { Card, Kpi, RangePicker, useRange } from '../components/ui'
@@ -11,16 +11,22 @@ export default function Dashboard() {
   const { state, i18n } = useStore()
   const { t } = i18n
   const [range, setRange] = useRange('30d')
-  const { visits, seats } = state
+  const { visits, seats, collections } = state
 
   const k = useMemo(() => {
-    const today = summary(inRange(visits, presetRange('today')))
-    const month = summary(inRange(visits, presetRange('month')))
-    return { today, week: revenue(inRange(visits, presetRange('week'))), month }
-  }, [visits])
+    // Money received: paid-at-visit revenue plus deferred balances collected in the same period.
+    const at = (p: Preset) => summary(inRange(visits, presetRange(p)))
+    const today = at('today')
+    const month = at('month')
+    return {
+      today: { ...today, revenue: today.revenue + collectedIn(collections, presetRange('today')) },
+      week: revenue(inRange(visits, presetRange('week'))) + collectedIn(collections, presetRange('week')),
+      month: { ...month, revenue: month.revenue + collectedIn(collections, presetRange('month')) },
+    }
+  }, [visits, collections])
 
   const ranged = useMemo(() => inRange(visits, range), [visits, range])
-  const days = useMemo(() => daily(ranged, range), [ranged, range])
+  const days = useMemo(() => daily(ranged, range, collections), [ranged, range, collections])
   const emp = useMemo(() => byEmployee(ranged, state.employees), [ranged, state.employees])
   const hours = useMemo(() => byHour(ranged), [ranged])
   const recent = useMemo(() => [...visits].sort((a, b) => b.startedAt.localeCompare(a.startedAt)).slice(0, 8), [visits])

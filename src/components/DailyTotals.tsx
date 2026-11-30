@@ -83,6 +83,12 @@ export default function DailyTotals() {
                       {t('pm.cash')} {i18n.money(r.cash)} · {t('pm.wallet')} {i18n.money(r.wallet)}
                     </span>
                   )}
+                  {r.collected > 0 && <span className="muted small block">{t('dt.collected', { amount: i18n.money(r.collected) })}</span>}
+                  {r.deferred > 0 && (
+                    <span className="small block credit-text">
+                      {t('dt.deferred')}: {i18n.money(r.deferred)}
+                    </span>
+                  )}
                 </td>
                 <td data-label={t('dt.expenses')} className="num">
                   {i18n.money(r.expenses)}

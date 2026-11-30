@@ -4,7 +4,7 @@ import { normEmail } from './auth'
 import type { Action } from './reducer'
 import type { Key } from '../i18n'
 import { isProfile } from '../types'
-import type { Absence, Customer, Data, DateRange, Deduction, Employee, Expense, Holiday, PayrollRow, Seat, Service, Settings, State, Visit, WageRate } from '../types'
+import type { Absence, Collection, Customer, Data, DateRange, Deduction, Employee, Expense, Holiday, PayrollRow, Seat, Service, Settings, State, Visit, WageRate } from '../types'
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Row = Record<string, any>
@@ -27,12 +27,17 @@ const visit = (r: Row): Visit => ({
   // Filled from visit_services by loadData; a visit always has at least one.
   serviceIds: r.serviceIds ?? (r.service_id ? [r.service_id] : []),
   amount: Number(r.amount),
+  listAmount: Number(r.list_amount ?? r.amount),
+  discountPct: Number(r.discount_pct ?? 0) as Visit['discountPct'],
+  discountAmount: Number(r.discount_amount ?? 0),
   method: r.method,
   status: r.status,
   startedAt: r.started_at,
   endedAt: r.ended_at ?? undefined,
   expectNext: r.expect_next,
 })
+
+const collection = (r: Row): Collection => ({ id: r.id, visitId: r.visit_id, amount: Number(r.amount), method: r.method, paidAt: r.paid_at })
 
 /** Supabase returns at most 1000 rows per request, so page through bigger tables. */
 async function all(table: string, build: (q: any) => any = (q) => q): Promise<Row[]> {
@@ -49,13 +54,13 @@ export async function loadData(): Promise<{ data: Data; shop: Pick<Settings, 'sh
   // shortcut: the browser loads ~13 months of visits for the dashboard; move reports to server-side aggregates once history is much larger.
   const since = new Date(Date.now() - 400 * 864e5).toISOString()
   // Row-level security decides what comes back: the owner gets everything, an employee only their own records.
-  const [settings, seats, services, staff, customers, visits, expenses, absences, holidays, wages, deductions, visitServices, waiting] = await Promise.all([
+  const [settings, seats, services, staff, customers, visits, expenses, absences, holidays, wages, deductions, visitServices, waiting, collections] = await Promise.all([
     supabase.from('settings').select('*').single(),
     all('seats', (q) => q.order('kind', { ascending: false }).order('number')),
     all('services', (q) => q.order('created_at')),
     all('staff', (q) => q.order('joined_at')),
     all('customers'),
-    all('visits', (q) => q.or(`started_at.gte.${since},status.eq.in_progress`).order('started_at')),
+    all('visits', (q) => q.or(`started_at.gte.${since},status.eq.in_progress,method.eq.deferred`).order('started_at')),
     all('expenses', (q) => q.gte('spent_at', since).order('spent_at', { ascending: false })),
     all('absences', (q) => q.order('day', { ascending: false })),
     all('holidays', (q) => q.order('day')),
@@ -63,6 +68,7 @@ export async function loadData(): Promise<{ data: Data; shop: Pick<Settings, 'sh
     all('salary_deductions', (q) => q.order('created_at', { ascending: false })),
     all('visit_services'),
     supabase.rpc('waiting_count'),
+    all('collections', (q) => q.order('paid_at')),
   ])
   // Group the join rows once, so each visit carries every service that was done.
   const byVisit = new Map<string, string[]>()
@@ -88,6 +94,7 @@ export async function loadData(): Promise<{ data: Data; shop: Pick<Settings, 'sh
       wages: wageRows,
       deductions: deductions.map(deduction),
       waiting: Number(waiting.data ?? 0),
+      collections: collections.map(collection),
     },
     shop: { shopName: settings.data.shop_name, currency: settings.data.currency },
   }
@@ -116,6 +123,10 @@ export interface DayTotal {
   expenses: number
   net: number
   visits: number
+  /** Served on credit that day: owed, not income. */
+  deferred: number
+  /** Part of income that day that was a deferred balance being collected. */
+  collected: number
 }
 
 /** Income minus expenses per day, newest first, summed on the server (owner and shop account). */
@@ -129,6 +140,8 @@ export async function dailyTotals(days = 30): Promise<DayTotal[]> {
     expenses: Number(r.expenses),
     net: Number(r.net),
     visits: Number(r.visits),
+    deferred: Number(r.deferred ?? 0),
+    collected: Number(r.collected ?? 0),
   }))
 }
 
@@ -167,8 +180,8 @@ const SEAT_STATUS = { reserve: 'reserved', cancelReservation: 'available', outOf
 export function run(a: Action, before: State): Promise<unknown> | null {
   switch (a.type) {
     case 'register':
-      // No amount is sent: the server sums the chosen services' catalogue prices.
-      // The operator corrects a price afterwards with `updatePayment`.
+      // The server re-derives the system total from the catalogue and applies the discount once;
+      // an amount is sent only when the operator typed a different final total.
       return rpc('register_visit', {
         p_seat: a.seatId,
         p_name: a.name,
@@ -178,12 +191,15 @@ export function run(a: Action, before: State): Promise<unknown> | null {
         p_amount: a.amount ?? null,
         p_method: a.method,
         p_expect_next: a.expectNext ?? false,
+        p_discount: a.discountPct ?? 0,
       })
     case 'complete':
     case 'release':
       return rpc('end_visit', { p_seat: a.seatId, p_complete: a.type === 'complete' })
     case 'reopen':
       return rpc('reopen_visit', { p_visit: a.visitId })
+    case 'collect':
+      return rpc('collect_deferred', { p_visit: a.visitId, p_amount: a.amount, p_method: a.method })
     case 'setExpectNext':
       return rpc('set_expect_next', { p_seat: a.seatId, p_value: a.value })
     case 'reserve':
@@ -271,6 +287,8 @@ export function errorKey(e: unknown): Key {
   const m = e instanceof Error ? e.message : String((e as { message?: string })?.message ?? e)
   if (m.includes('email_taken')) return 'auth.emailTaken'
   if (m.includes('owner_locked')) return 'err.ownerLocked'
+  if (m.includes('overpay')) return 'err.overpay'
+  if (m.includes('has_collections')) return 'err.hasCollections'
   if (m.includes('shop_account_exists')) return 'err.shopExists'
   if (m.includes('duplicate_absence')) return 'err.duplicateAbsence'
   if (m.includes('payroll_locked')) return 'err.payrollLocked'

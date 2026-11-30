@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react'
-import { Armchair, Bell, Calculator, ReceiptText, CalendarX, ChartColumn, HandCoins, LayoutDashboard, Lock, LogOut, Menu, Receipt, Settings as SettingsIcon, UserCog, Users, Wallet, X } from 'lucide-react'
+import { Armchair, Bell, Calculator, Hourglass, ReceiptText, CalendarX, ChartColumn, HandCoins, LayoutDashboard, Lock, LogOut, Menu, Receipt, Settings as SettingsIcon, UserCog, Users, Wallet, X } from 'lucide-react'
 import { useStore } from './store'
 import { Modal, initials } from './components/ui'
 import SignIn from './pages/SignIn'
@@ -18,6 +18,7 @@ import Settings from './pages/Settings'
 import Expenses from './pages/Expenses'
 import Payroll from './pages/Payroll'
 import Attendance from './pages/Attendance'
+import Credit from './pages/Credit'
 
 // Admin app routes. An operator never reaches this table: the front desk gets the one Operator screen
 // (see App below). Owner routes sit in the admin's own section of the nav.
@@ -27,6 +28,7 @@ const ROUTES = [
   { id: 'transactions', icon: Receipt, Page: Transactions, owner: false },
   { id: 'expenses', icon: Wallet, Page: Expenses, owner: false },
   { id: 'payroll', icon: HandCoins, Page: Payroll, owner: true },
+  { id: 'credit', icon: Hourglass, Page: Credit, owner: true },
   { id: 'dashboard', icon: LayoutDashboard, Page: Dashboard, owner: true },
   { id: 'reports', icon: ChartColumn, Page: Reports, owner: true },
   { id: 'employees', icon: UserCog, Page: Employees, owner: true },

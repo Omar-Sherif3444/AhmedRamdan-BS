@@ -64,8 +64,18 @@ export interface Service {
 }
 
 /** 'card' exists only on historical transactions; new payments are cash or wallet. */
-export type PaymentMethod = 'cash' | 'card' | 'wallet'
-export const PAY_METHODS = ['cash', 'wallet'] as const
+/**
+ * 'card' exists only on historical transactions. 'deferred' (credit): the customer owes the amount;
+ * it is not money received until collected (see Collection).
+ */
+export type PaymentMethod = 'cash' | 'card' | 'wallet' | 'deferred'
+export const PAY_METHODS = ['cash', 'wallet', 'deferred'] as const
+/** How money is actually received, at the visit or when collecting a deferred balance. */
+export const RECEIVE_METHODS = ['cash', 'wallet'] as const
+export type ReceiveMethod = (typeof RECEIVE_METHODS)[number]
+/** Optional discounts the front desk can apply, in percent. */
+export const DISCOUNTS = [15, 25] as const
+export type DiscountPct = 0 | (typeof DISCOUNTS)[number]
 export type VisitStatus = 'in_progress' | 'completed' | 'cancelled'
 
 /** One visit = one transaction: payment is taken at registration. */
@@ -79,13 +89,27 @@ export interface Visit {
   serviceId: string
   /** Everything done for this customer. The amount is the sum of their prices. */
   serviceIds: string[]
+  /** The final agreed amount: what was paid, or (deferred) what is owed. */
   amount: number
+  /** The system total from the catalogue, before any discount or manual change. */
+  listAmount: number
+  discountPct: DiscountPct
+  discountAmount: number
   method: PaymentMethod
   status: VisitStatus
   startedAt: string
   endedAt?: string
   /** Another customer is expected for this seat after this one. */
   expectNext: boolean
+}
+
+/** Money received later against a deferred visit. Counts as income on `paidAt`, once. */
+export interface Collection {
+  id: string
+  visitId: string
+  amount: number
+  method: ReceiveMethod
+  paidAt: string
 }
 
 export interface Settings {
@@ -113,6 +137,8 @@ export interface Data {
   holidays: Holiday[]
   wages: WageRate[]
   deductions: Deduction[]
+  /** Owner only (row-level security): collections against deferred visits. */
+  collections: Collection[]
   /**
    * People waiting right now, as the operator counts them with + / −.
    * Server-derived from today's `waiting_events`; never written directly.

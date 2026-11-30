@@ -1,6 +1,7 @@
 // Pure state transitions, applied immediately for a responsive UI. The store also sends each action to
 // Supabase (lib/api.ts) and then reloads, so the server stays the source of truth.
-import type { Data, Employee, ExpenseKind, Notice, PaymentMethod, Seat, Service, Settings, State, Visit } from '../types'
+import type { Data, DiscountPct, Employee, ExpenseKind, Notice, PaymentMethod, ReceiveMethod, Seat, Service, Settings, State, Visit } from '../types'
+import { priceOf } from './calc.ts'
 
 export type Action =
   | {
@@ -12,8 +13,10 @@ export type Action =
       employeeId: string
       /** Everything being done for this customer. The server prices it. */
       serviceIds: string[]
-      /** Only set when correcting a price; otherwise the service prices decide. */
+      /** Only set when the operator typed a final total; otherwise the (discounted) service prices decide. */
       amount?: number
+      /** Optional 15 % or 25 % discount on the system total. */
+      discountPct?: DiscountPct
       method: PaymentMethod
       expectNext?: boolean
       now: string
@@ -24,6 +27,8 @@ export type Action =
   | { type: 'setExpectNext'; seatId: string; value: boolean }
   | { type: 'reserve' | 'cancelReservation' | 'outOfService' | 'restore'; seatId: string }
   | { type: 'waitingBump'; delta: 1 | -1 }
+  /** Owner records money received against a deferred visit (partial or full). */
+  | { type: 'collect'; visitId: string; amount: number; method: ReceiveMethod; now: string }
   | { type: 'undoLast' }
   | { type: 'updatePayment'; visitId: string; amount: number; method: PaymentMethod }
   | { type: 'updateVisit'; visitId: string; employeeId: string; serviceId: string; amount: number; method: PaymentMethod }
@@ -93,8 +98,12 @@ export function reducer(s: State, a: Action): State {
         seatId: seat.id,
         serviceId: a.serviceIds[0] ?? '',
         serviceIds: a.serviceIds,
-        // Optimistic only: the server recomputes this from the catalogue prices.
-        amount: a.amount ?? a.serviceIds.reduce((t, sid) => t + (s.services.find((x) => x.id === sid)?.price ?? 0), 0),
+        // Optimistic only: the server recomputes these from the catalogue prices.
+        ...(() => {
+          const list = a.serviceIds.reduce((t, sid) => t + (s.services.find((x) => x.id === sid)?.price ?? 0), 0)
+          const p = priceOf(list, a.discountPct ?? 0, a.amount)
+          return { listAmount: list, discountPct: a.discountPct ?? 0, discountAmount: p.discount, amount: p.final }
+        })(),
         method: a.method,
         status: 'in_progress',
         startedAt: a.now,
@@ -134,6 +143,13 @@ export function reducer(s: State, a: Action): State {
       return { ...s, waiting: Math.max(0, s.waiting + a.delta) }
     case 'undoLast':
       return s
+    case 'collect': {
+      const v = s.visits.find((x) => x.id === a.visitId)
+      if (!v || v.method !== 'deferred' || v.status === 'cancelled') return s
+      const left = v.amount - s.collections.filter((c) => c.visitId === v.id).reduce((t, c) => t + c.amount, 0)
+      if (!(a.amount > 0) || a.amount > left + 1e-9) return s
+      return { ...s, collections: [...s.collections, { id: id(), visitId: v.id, amount: a.amount, method: a.method, paidAt: a.now }] }
+    }
     case 'outOfService':
       if (!seat || seat.status === 'occupied') return s
       return notice(setSeat(s, seat.id, { status: 'out_of_service' }), 'n.outOfService', seatParam)

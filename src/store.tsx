@@ -26,6 +26,7 @@ function initial(): State {
     holidays: [],
     wages: [],
     deductions: [],
+    collections: [],
     settings: { shopName: '', currency: 'EGP', lang: prefs.lang ?? 'ar' },
     currentUserId: '',
     signedIn: false,
